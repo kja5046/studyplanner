@@ -382,7 +382,7 @@ function applyPlan(dateKey, plan, mode) {
 function openImport(dateStr, initial) {
   const ta = h('textarea', { class: 'imp-text', placeholder: '형식 없이 편하게 쓰세요\n\n국어\n모의고사 20회\n오답노트\n영어\n단어 100개', value: initial || '' });
   const info = h('div', { class: 'imp-info' });
-  const close = () => bg.remove();
+  const close = () => { bg.remove(); document.documentElement.classList.remove('modal-open'); };
   const update = () => {
     const p = parsePlan(ta.value);
     const bits = [];
@@ -424,7 +424,7 @@ function openImport(dateStr, initial) {
       h('button', { class: 'btn', onclick: () => run('replace') }, '바꾸기'),
       h('button', { class: 'btn primary', onclick: () => run('append') }, '빈 칸에 넣기')));
   const bg = h('div', { class: 'modal-bg', onclick: e => { if (e.target === bg) close(); } }, box);
-  document.body.append(bg); update(); ta.focus();
+  document.body.append(bg); document.documentElement.classList.add('modal-open'); update(); ta.focus();
 }
 
 function pageMonthly(mStr) {
