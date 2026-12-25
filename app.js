@@ -284,8 +284,45 @@ function pageDaily(dateStr) {
 //   국어 | 문학 기출 3회분
 //   - 구분 없는 할 일
 //   메모: 저녁엔 오답 정리
+// 형식 없이 써도 됨: 과목을 한 줄로 쓰고 아래에 할 일을 적거나, 줄마다 "국어 모의고사 20회"처럼 과목으로 시작
+// → 같은 과목끼리 모으고 과목 이름은 첫 줄에만 남긴다
+const COMMON_SUBJECTS = ['국어', '영어', '수학', '탐구', '한국사', '전공', '행정법', '행정학', 'NCS', '과학', '사회'];
+const TIME_LABELS = ['새벽', '아침', '오전', '점심', '오후', '저녁', '밤'];
+function splitSubject(body, bullet, cur) {
+  const wrapped = body.match(/^(?:#+\s*|[[<【(]\s*)?(.*?)\s*[\]>】)]?\s*[:：]?$/)[1];
+  const names = [...new Set([...subjects().map(s => (s.name || '').trim()), ...COMMON_SUBJECTS])].filter(Boolean).sort((a, b) => b.length - a.length);
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  // 과목(시간대)만 있는 줄
+  const head = names.find(n => same(n, wrapped)) || TIME_LABELS.find(n => n === wrapped);
+  if (head) return { s: head, t: '', head: true };
+  let m;
+  if (!bullet && ((m = body.match(/^[[【]\s*([^\]】]{1,10}?)\s*[\]】]\s*(.*)$/)) || (m = body.match(/^([가-힣A-Za-z][가-힣A-Za-z ]{0,9}?)\s*[:：](?!\/)\s*(.*)$/)))) {
+    return { s: names.find(n => same(n, m[1])) || m[1], t: m[2], head: !m[2] };
+  }
+  // 과목 줄 아래의 목록(-)과 시간대 아래의 할 일은 쓴 그대로 둔다
+  if ((bullet && cur.head) || TIME_LABELS.includes(cur.s)) return null;
+  for (const n of names) {
+    if (!same(body.slice(0, n.length), n)) continue;
+    const rest = body.slice(n.length);
+    if ((m = rest.match(/^\s*(?:[:：\t]|[-–—]\s)\s*(.+)$/) || rest.match(/^\s+(.+)$/))) return { s: n, t: m[1] };
+    if (n.length > 1 && /^[가-힣A-Za-z]/.test(rest)) return { s: n, t: body }; // "영어단어 100개"
+  }
+  return null;
+}
+// 같은 과목끼리 모으고, 이어지는 줄은 과목 칸을 비운다
+function groupTasks(rows, regroup) {
+  let list = rows;
+  if (regroup) {
+    const by = new Map();
+    rows.forEach(r => by.has(r.s) ? by.get(r.s).push(r) : by.set(r.s, [r]));
+    list = [...by.values()].flatMap(g => g.some(r => r.t) ? g.filter(r => r.t) : g.slice(0, 1));
+  }
+  let prev = '';
+  return list.map(r => { const s = r.s === prev ? '' : r.s; prev = r.s; return { s, t: r.t, d: r.d }; });
+}
 function parsePlan(text) {
   const out = { date: null, q: [], qs: null, memo: [], tasks: [] };
+  const rows = []; let cur = { s: '', head: false }, regroup = true;
   for (const raw of String(text).split(/\r?\n/)) {
     const line = raw.trim(); if (!line) continue;
     let m;
@@ -293,16 +330,26 @@ function parsePlan(text) {
     if ((m = line.match(/^(?:오늘의\s*)?한마디\s*[:：]\s*(.*)$/))) { out.q.push(m[1]); continue; }
     if ((m = line.match(/^출처\s*[:：]\s*(.*)$/))) { out.qs = m[1]; continue; }
     if ((m = line.match(/^(?:메모|피드백|회고)\s*[:：]\s*(.*)$/))) { out.memo.push(m[1]); continue; }
-    if (/^[=#]{2,}/.test(line)) continue;
     let done = false, body = line;
     body = body.replace(/^\[\s*([xXvV✓✔]?)\s*\]\s*/, (_, c) => { done = !!c; return ''; });
     if (body.includes('|')) {
-      const i = body.indexOf('|');
-      out.tasks.push({ s: body.slice(0, i).trim(), t: body.slice(i + 1).trim().replace(/^\[\s*([xXvV✓✔]?)\s*\]\s*/, (_, c) => { done = done || !!c; return ''; }), d: done });
-    } else {
-      out.tasks.push({ s: '', t: body.replace(/^([-*·•]|\d+[.)])\s+/, ''), d: done });
+      const i = body.indexOf('|'), s = body.slice(0, i).trim();
+      regroup = false;
+      if (s) cur = { s, head: true };
+      rows.push({ s: cur.s, t: body.slice(i + 1).trim().replace(/^\[\s*([xXvV✓✔]?)\s*\]\s*/, (_, c) => { done = done || !!c; return ''; }), d: done });
+      continue;
     }
+    const plain = body.replace(/^([-*·•]|\d+[.)])\s+/, '').replace(/^\[\s*([xXvV✓✔]?)\s*\]\s*/, (_, c) => { done = done || !!c; return ''; });
+    if (!plain) continue;
+    const hit = splitSubject(plain, plain !== body, cur);
+    if (!hit && /^[=#]{2,}/.test(line)) continue;
+    if (hit) cur = { s: hit.s, head: !!hit.head };
+    if (TIME_LABELS.includes(cur.s)) regroup = false;
+    rows.push({ s: cur.s, t: hit ? hit.t : plain, d: done });
   }
+  // 할 일이 뒤따르는 과목 줄은 따로 칸을 차지하지 않는다
+  const kept = rows.filter((r, i) => r.t || !(rows[i + 1] && rows[i + 1].s === r.s));
+  out.tasks = groupTasks(kept, regroup);
   return out;
 }
 function applyPlan(dateKey, plan, mode) {
@@ -319,6 +366,10 @@ function applyPlan(dateKey, plan, mode) {
     let i = 0;
     for (const t of plan.tasks) {
       while (i < day.tasks.length && (day.tasks[i].s || day.tasks[i].t)) i++;
+      if (t === plan.tasks[0] && t.s) { // 바로 위가 같은 과목이면 이름을 되풀이하지 않는다
+        const above = day.tasks.slice(0, i).reverse().find(x => x.s);
+        if (above && above.s.trim() === t.s) t.s = '';
+      }
       if (i < day.tasks.length) day.tasks[i] = { ...t }; else day.tasks.push({ ...t });
       i++;
     }
@@ -329,7 +380,7 @@ function applyPlan(dateKey, plan, mode) {
   data.days[dateKey] = day; save();
 }
 function openImport(dateStr, initial) {
-  const ta = h('textarea', { class: 'imp-text', placeholder: '여기에 계획을 붙여 넣으세요', value: initial || '' });
+  const ta = h('textarea', { class: 'imp-text', placeholder: '형식 없이 편하게 쓰세요\n\n국어\n모의고사 20회\n오답노트\n영어\n단어 100개', value: initial || '' });
   const info = h('div', { class: 'imp-info' });
   const close = () => bg.remove();
   const update = () => {
@@ -337,6 +388,8 @@ function openImport(dateStr, initial) {
     const bits = [];
     if (p.date) bits.push(`${p.date}`);
     bits.push(`할 일 ${p.tasks.length}개`);
+    const per = []; p.tasks.forEach(t => { if (t.s || !per.length) per.push([t.s, 0]); per[per.length - 1][1]++; });
+    if (per.some(x => x[0])) bits.push(per.map(([s, n]) => `${s || '구분 없음'} ${n}`).join(', '));
     if (p.q.length) bits.push(`한마디 ${p.q.length}줄`);
     if (p.memo.length) bits.push('메모 있음');
     info.textContent = ta.value.trim() ? bits.join(' · ') : '';
@@ -363,6 +416,7 @@ function openImport(dateStr, initial) {
     h('div', { class: 'modal-head' }, h('span', { class: 'tag pink' }, '계획 붙여넣기'), h('span', { class: 'muted', style: { fontSize: '15px' } }, dateStr)),
     ta, info,
     h('details', { class: 'imp-help' }, h('summary', null, '형식 보기'),
+      h('p', null, '과목을 한 줄에 쓰고 그 아래에 할 일을 적으면 돼요. “국어 모의고사 20회”처럼 줄마다 과목으로 시작해도 같은 과목끼리 모아 줘요. 설정에 넣은 과목 이름을 알아보고, 그 밖의 과목은 “과목:”처럼 쌍점을 붙여 주세요.'),
       h('pre', null, '날짜: 2026-10-17\n한마디: 더딘 것을 염려하지 말고 멈출 것을 염려하라\n출처: 공자\n아침 | 영어 단어 30개\n     | 듣기 2회\n국어 | 문학 기출 3회분\n- 구분 없이 쓰는 할 일\n[x] 이미 끝낸 일은 이렇게\n메모: 저녁엔 오답 정리'),
       h('p', null, '“|” 왼쪽은 구분(시간대·과목), 오른쪽은 할 일이에요. 날짜 줄은 없어도 돼요.')),
     h('div', { class: 'modal-btns' }, paste, h('span', { style: { flex: 1 } }),
